@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# 🚀 AWESOME vLLM Model Browser & Launcher v1.17 🚀
+# 🚀 AWESOME vLLM Model Browser & Launcher v1.18 🚀
 # Detects hardware, asks about quantization + CPU offload upfront, then lists
 # HuggingFace models that actually fit, and starts a standard vLLM server.
 #
@@ -14,9 +14,15 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" &> /dev/null && pwd)"
-if [[ -f "${SCRIPT_DIR}/venv/bin/activate" ]]; then
-    source "${SCRIPT_DIR}/venv/bin/activate"
-fi
+for _venv_candidate in "${SCRIPT_DIR}/venv" "${SCRIPT_DIR}/.venv"; do
+    if [[ -f "${_venv_candidate}/bin/activate" ]]; then
+        set +u
+        # shellcheck disable=SC1091
+        source "${_venv_candidate}/bin/activate"
+        set -u
+        break
+    fi
+done
 
 HOST="0.0.0.0"
 PORT="4444"
@@ -25,6 +31,7 @@ HF_API="https://huggingface.co/api/models"
 LAST_CMD_FILE="/tmp/vllm_last_command.sh"
 HF_TOKEN_CACHE="${HOME}/.cache/vllm_launcher_token"
 DRY_RUN=0
+PIP_EXTRA_ARGS=""
 
 # ── Colours & Formatting ──────────────────────────────────────────────────────
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
@@ -41,12 +48,12 @@ require python3
 
 # ── Argument parsing ──────────────────────────────────────────────────────────
 case "${1:-}" in
-    --dry-run)   DRY_RUN=1 ;;
-    --relaunch)  : ;;   # handled below
-    --list-local) : ;;  # handled below
-    "")          : ;;
+    --dry-run)    DRY_RUN=1 ;;
+    --relaunch)   : ;;   # handled below
+    --list-local) : ;;   # handled below
+    "")           : ;;
     *)  echo -e "${RED}Unknown flag: ${1}${RESET}"
-        echo -e "Usage: $0[--relaunch | --list-local | --dry-run]"
+        echo -e "Usage: $0 [--relaunch | --list-local | --dry-run]"
         exit 1 ;;
 esac
 
@@ -62,7 +69,7 @@ if not os.path.isdir(model_dir):
     print("  (directory does not exist)")
     sys.exit(0)
 
-local_models =[]
+local_models = []
 for entry in os.scandir(model_dir):
     if not entry.is_dir():
         continue
@@ -101,8 +108,10 @@ if [[ "${1:-}" == "--relaunch" ]]; then
         saved_venv=$(cat "$local_venv_file")
         if [[ -f "${saved_venv}/bin/activate" ]]; then
             echo -e "  ${DIM}Restoring venv: ${saved_venv}${RESET}"
+            set +u
             # shellcheck disable=SC1090
             source "${saved_venv}/bin/activate"
+            set -u
         fi
     fi
     read -rp "Launch this command? [Y/n]: " confirm
@@ -161,7 +170,7 @@ with open('/proc/meminfo') as f:
         GPU_VRAM_GB=$(python3 -c "print(round(${GPU_VRAM_MB}/1024, 1))" 2>/dev/null || echo "0")
         GPU_VRAM_FREE_GB=$(python3 -c "print(round(${GPU_VRAM_FREE_MB}/1024, 1))" 2>/dev/null || echo "0")
 
-        GPU_MEM_UTIL=$(python3 -c "u=round((${GPU_VRAM_FREE_MB}-2048)/${GPU_VRAM_MB},2); print(max(0.30,min(u,0.90)))")
+        GPU_MEM_UTIL=$(python3 -c "u=round((${GPU_VRAM_FREE_MB}-2048)/${GPU_VRAM_MB},2); print(max(0.30,min(u,0.90)))" 2>/dev/null || echo "0.85")
 
         DEVICE="rocm"
         echo -e "  GPU          : ${GREEN}${GPU_NAME}${RESET}"
@@ -194,7 +203,7 @@ with open('/proc/meminfo') as f:
     if command -v ss &>/dev/null; then
         if ss -tlnp 2>/dev/null | grep -q ":${PORT} "; then
             echo -e "\n  ${YELLOW}⚠️ Warning: port ${PORT} is already in use.${RESET}"
-            read -rp "  Use a different port?[Y/n]: " change_port
+            read -rp "  Use a different port? [Y/n]: " change_port
             if [[ "${change_port,,}" != "n" ]]; then
                 read -rp "  New port [default=4445]: " new_port
                 PORT="${new_port:-4445}"
@@ -212,7 +221,7 @@ scan_local_models() {
 import os, sys, json
 
 model_dir = sys.argv[1]
-local_models =[]
+local_models = []
 
 if not os.path.isdir(model_dir):
     print(json.dumps([]))
@@ -382,7 +391,7 @@ search_query  = sys.argv[9].lower()
 with open("/tmp/vllm_hf_response.json") as f:
     data = json.load(f)
 
-MOE_PATTERNS =[
+MOE_PATTERNS = [
     (r'deepseek-v3',              671, 37),
     (r'deepseek-r1(?!.*distill)', 671, 37),
     (r'deepseek-r1-0528',         671, 37),
@@ -415,13 +424,13 @@ def estimate_size_gb(model_id):
     return params_b * 2 * 1.10
 
 SKIP_TAGS = {"dataset", "lora", "onnx", "peft", "adapter", "mlx", "exl2", "coreml", "openvino"}
-SKIP_PATTERNS =[
+SKIP_PATTERNS = [
     r'onnx', r'-lora$', r'/lora-', r'embedding',
     r'reranker', r'reward-model', r'classifier', r'internal-testing',
     r'tiny-random', r'adapter', r'mlx', r'exl2', r'openvino', r'coreml'
 ]
 
-results =[]
+results = []
 seen_bases = set()
 
 for model in data:
@@ -463,7 +472,7 @@ for model in data:
 
     if total_bytes > 0:
         bf16_size_gb = total_bytes / 1e9
-        if quant in ("awq", "gptq") and any(q in model_id.lower() for q in ("awq","gptq","int4")):
+        if quant in ("awq", "gptq") and any(q in model_id.lower() for q in ("awq", "gptq", "int4")):
             bf16_size_gb = bf16_size_gb / quant_ratio
         size_str = f"{total_bytes/1e9:.1f} GB"
         size_known = True
@@ -617,7 +626,6 @@ select_model() {
 
     local lower_model="${SELECTED_MODEL,,}"
     if [[ "$lower_model" == *"qwen"* && "$lower_model" == *"3.5"* && "$lower_model" != *"-vl"* ]]; then
-        # Dynamically verify if it's the bugged text-only version
         local is_text_only
         is_text_only=$(python3 -c "
 import urllib.request, json, sys
@@ -661,7 +669,7 @@ bytes_per_token = None
 cfg = {}
 try:
     url = f"https://huggingface.co/{model_id}/resolve/main/config.json"
-    req = urllib.request.Request(url, headers={"User-Agent": "vllm-launcher/1.17"})
+    req = urllib.request.Request(url, headers={"User-Agent": "vllm-launcher/1.18"})
     with urllib.request.urlopen(req, timeout=6) as resp:
         cfg = json.loads(resp.read().decode())
 
@@ -722,7 +730,7 @@ else:
 
 suggested_tokens = int(suggested_tokens * 0.80)
 
-common =[512, 1024, 2048, 4096, 8192, 16384, 24576, 32768, 40960, 65536, 131072]
+common = [512, 1024, 2048, 4096, 8192, 16384, 24576, 32768, 40960, 65536, 131072]
 suggestion = 512
 for c in reversed(common):
     if suggested_tokens >= c:
@@ -741,14 +749,14 @@ validate_quant_model() {
 
     local result
     result=$(python3 - "${model_id}" "${quant}" "${HF_TOKEN_VAL:-}" <<'PYEOF'
-import sys, urllib.request, json, os
+import sys, urllib.request, json
 
 model_id = sys.argv[1]
 quant    = sys.argv[2]
 token    = sys.argv[3] if len(sys.argv) > 3 else None
 
 def fetch(url, timeout=8):
-    headers = {"User-Agent": "vllm-launcher/1.17"}
+    headers = {"User-Agent": "vllm-launcher/1.18"}
     if token and token.strip() != "":
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers)
@@ -768,12 +776,17 @@ try:
     qcfg = cfg.get("quantization_config") or {}
     qtype = (qcfg.get("quant_type") or qcfg.get("quantization_method") or "").lower()
 
-    if quant in qtype or "gptq" in qtype or "fp8" in qtype or "w8a8" in qtype:
+    aliases = {
+        "awq": ("awq", "compressed-tensors"),
+        "gptq": ("gptq", "marlin", "compressed-tensors"),
+        "fp8": ("fp8", "fbgemm_fp8", "compressed-tensors", "w8a8"),
+    }
+    if quant in qtype or any(a in qtype for a in aliases.get(quant, ())):
         print("yes"); sys.exit(0)
 except Exception:
     pass
 
-if any(q in model_id.lower() for q in["gptq", "awq", "fp8", "w8a8", "deepspeed"]):
+if any(q in model_id.lower() for q in ["gptq", "awq", "fp8", "w8a8", "deepspeed"]):
     print("name_only"); sys.exit(0)
 
 print("no")
@@ -784,10 +797,7 @@ PYEOF
         echo -e "\n${RED}Error: '${model_id}' does not appear to be a ${quant^^}-quantized model.${RESET}"
         read -rp "  Pick a different model instead? [Y/n]: " retry
         if [[ "${retry,,}" != "n" ]]; then
-            fetch_models "${quant}"
-            select_model
-            configure_launch
-            return
+            return 1
         else
             echo -e "${RED}Aborting — cannot load a non-${quant^^} model with --quantization ${quant}.${RESET}"
             exit 1
@@ -797,6 +807,7 @@ PYEOF
     else
         echo -e "  ${GREEN}${quant^^} config found ✓${RESET}"
     fi
+    return 0
 }
 
 configure_launch() {
@@ -830,6 +841,15 @@ configure_launch() {
 
     export BASE_MODEL_ID="${SELECTED_MODEL}"
 
+    if [[ "$QUANT" == "awq" || "$QUANT" == "gptq" || "$QUANT" == "fp8" ]]; then
+        if ! validate_quant_model "${SELECTED_MODEL}" "${QUANT}"; then
+            fetch_models "${QUANT}"
+            select_model
+            configure_launch
+            return
+        fi
+    fi
+
     if [[ "$QUANT" == "gguf" || "${SELECTED_MODEL,,}" == *"gguf"* ]]; then
         if [[ "$QUANT" != "gguf" ]]; then
             echo -e "\n  ${YELLOW}Auto-detecting GGUF model format.${RESET}"
@@ -842,11 +862,11 @@ configure_launch() {
 
         local GGUF_FETCH_OUTPUT
         GGUF_FETCH_OUTPUT=$(python3 - "${SELECTED_MODEL}" "${HF_TOKEN_VAL:-}" <<'PYEOF'
-import urllib.request, json, sys, re
+import urllib.request, json, sys
 repo = sys.argv[1]
 token = sys.argv[2] if len(sys.argv) > 2 else None
 
-headers = {'User-Agent': 'vllm-launcher/1.17'}
+headers = {'User-Agent': 'vllm-launcher/1.18'}
 if token:
     headers['Authorization'] = f'Bearer {token}'
 
@@ -857,11 +877,11 @@ try:
     req = urllib.request.Request(f'https://huggingface.co/api/models/{repo}/tree/main', headers=headers)
     with urllib.request.urlopen(req, timeout=5) as r:
         files = json.loads(r.read().decode())
-    ggufs =[f['path'] for f in files if f.get('path', '').endswith('.gguf')]
+    ggufs = [f['path'] for f in files if f.get('path', '').endswith('.gguf')]
     if any(f.get('path') == 'config.json' for f in files):
         has_config = "1"
 except Exception:
-    ggufs =[]
+    ggufs = []
 
 if has_config == "0":
     try:
@@ -911,7 +931,7 @@ PYEOF
                 [[ -z "$SUGGESTED_IDX" ]] && SUGGESTED_IDX=1
 
                 local file_choice
-                read -rp "  Select file[1-${FILE_COUNT}, default=${SUGGESTED_IDX}]: " file_choice
+                read -rp "  Select file [1-${FILE_COUNT}, default=${SUGGESTED_IDX}]: " file_choice
                 file_choice=${file_choice:-$SUGGESTED_IDX}
                 SELECTED_GGUF_FILE=$(sed -n "${file_choice}p" /tmp/vllm_gguf_files.txt)
             else
@@ -934,7 +954,7 @@ PYEOF
             while true; do
                 echo ""
                 echo -e "  ${DIM}Please provide the full HuggingFace ID (Author/ModelName) of the unquantized base model.${RESET}"
-                read -rp "  Original base model repo[default=${BASE_MODEL_ID}]: " user_base
+                read -rp "  Original base model repo [default=${BASE_MODEL_ID}]: " user_base
 
                 if [[ "${user_base,,}" == "skip" ]]; then
                     echo -e "  ${YELLOW}Skipping validation. Will attempt to load the GGUF file directly.${RESET}"
@@ -1037,10 +1057,6 @@ PYEOF
         fi
     fi
 
-    if [[ "$QUANT" == "awq" || "$QUANT" == "gptq" || "$QUANT" == "fp8" ]]; then
-        validate_quant_model "${SELECTED_MODEL}" "${QUANT}"
-    fi
-
     local max_num_seqs
     max_num_seqs=$(python3 - "${SELECTED_MODEL}" "${GPU_VRAM_GB}" "${GPU_VRAM_FREE_GB}" "${GPU_MEM_UTIL}" <<'PYEOF'
 import sys, urllib.request, json
@@ -1060,7 +1076,7 @@ else:                   base = 256
 vocab_size = 150_000
 try:
     url = f"https://huggingface.co/{model_id}/resolve/main/config.json"
-    req = urllib.request.Request(url, headers={"User-Agent": "vllm-launcher/1.17"})
+    req = urllib.request.Request(url, headers={"User-Agent": "vllm-launcher/1.18"})
     with urllib.request.urlopen(req, timeout=5) as resp:
         cfg = json.loads(resp.read().decode())
     vocab_size = cfg.get("vocab_size") or vocab_size
@@ -1070,7 +1086,7 @@ except Exception:
 scale    = min(4.0, 150_000 / vocab_size)
 adjusted = int(base * scale)
 
-for p in[8, 16, 32, 48, 64, 96, 128, 192, 256]:
+for p in [8, 16, 32, 48, 64, 96, 128, 192, 256]:
     if adjusted <= p:
         print(p)
         sys.exit(0)
@@ -1111,36 +1127,133 @@ PYEOF
     CMD+=" --trust-remote-code"
 
     if [[ "${SELECTED_MODEL,,}" == *"qwen"* && "${SELECTED_MODEL,,}" == *"3.5"* && "${SELECTED_MODEL,,}" != *"-vl"* ]]; then
-        # Tell vLLM to skip loading the vision encoder for text-only Qwen3.5 models to prevent crashes
         CMD+=" --language-model-only"
     fi
 
     export CMD
 }
 
+ensure_python_env() {
+    PIP_EXTRA_ARGS=""
+
+    local in_venv
+    in_venv=$(python3 -c "import sys; print('1' if sys.prefix != sys.base_prefix else '0')" 2>/dev/null || echo "0")
+    if [[ -n "${VIRTUAL_ENV:-}" || -n "${CONDA_PREFIX:-}" || "$in_venv" == "1" ]]; then
+        return 0
+    fi
+
+    local candidate
+    for candidate in "${SCRIPT_DIR}/venv" "${SCRIPT_DIR}/.venv"; do
+        if [[ -f "${candidate}/bin/activate" ]]; then
+            echo -e "  ${CYAN}Activating existing virtual environment: ${candidate}${RESET}"
+            set +u
+            # shellcheck disable=SC1091
+            source "${candidate}/bin/activate"
+            set -u
+            return 0
+        fi
+    done
+
+    local is_externally_managed
+    is_externally_managed=$(python3 -c "
+import os, sysconfig
+stdlib = sysconfig.get_path('stdlib') or ''
+print('1' if os.path.exists(os.path.join(stdlib, 'EXTERNALLY-MANAGED')) else '0')
+" 2>/dev/null || echo "0")
+
+    if [[ "$is_externally_managed" == "1" ]]; then
+        echo -e "\n${YELLOW}⚠️  System Python is externally managed (PEP 668).${RESET}"
+        echo -e "  ${DIM}Ubuntu/Debian blocks global 'pip install' outside a virtual environment.${RESET}"
+        echo ""
+        echo -e "    1) Create & activate a dedicated venv at ${CYAN}${SCRIPT_DIR}/venv${RESET} (Recommended)"
+        echo -e "    2) Use an existing virtual environment (enter path)"
+        echo -e "    3) Bypass with --break-system-packages (not recommended)"
+        echo ""
+        read -rp "  Select option [1-3, default=1]: " env_choice
+
+        case "${env_choice:-1}" in
+            2)
+                while true; do
+                    read -rp "  Path to venv directory (e.g. ~/vllm-venv): " custom_venv
+                    custom_venv="${custom_venv/#\~/$HOME}"
+                    if [[ -f "${custom_venv}/bin/activate" ]]; then
+                        set +u
+                        # shellcheck disable=SC1090
+                        source "${custom_venv}/bin/activate"
+                        set -u
+                        echo -e "  ${GREEN}✓ Activated venv: ${custom_venv}${RESET}"
+                        return 0
+                    else
+                        echo -e "  ${RED}Could not find '${custom_venv}/bin/activate'. Try again.${RESET}"
+                    fi
+                done
+                ;;
+            3)
+                echo -e "  ${YELLOW}Using --break-system-packages for pip installs.${RESET}"
+                PIP_EXTRA_ARGS="--break-system-packages"
+                return 0
+                ;;
+            *)
+                local target_venv="${SCRIPT_DIR}/venv"
+                echo -e "  ${CYAN}Creating virtual environment at ${target_venv}...${RESET}"
+                if ! python3 -m venv "$target_venv" 2>/tmp/vllm_venv_err.log; then
+                    echo -e "\n${RED}Failed to create virtual environment:${RESET}"
+                    cat /tmp/vllm_venv_err.log
+                    local py_ver
+                    py_ver=$(python3 -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>/dev/null || echo "3")
+                    echo -e "\n${YELLOW}Tip (Debian/Ubuntu): install the venv package and re-run:${RESET}"
+                    echo -e "  ${CYAN}sudo apt update && sudo apt install -y python${py_ver}-venv${RESET}\n"
+                    rm -rf "$target_venv" 2>/dev/null || true
+                    exit 1
+                fi
+                set +u
+                # shellcheck disable=SC1091
+                source "${target_venv}/bin/activate"
+                set -u
+                echo -e "  ${DIM}Upgrading pip inside venv...${RESET}"
+                python3 -m pip install --upgrade pip --quiet
+                echo -e "  ${GREEN}✓ Virtual environment ready and activated: ${target_venv}${RESET}"
+                ;;
+        esac
+    fi
+}
+
 check_dependencies() {
-    local PIP="python3 -m pip install --upgrade"
+    ensure_python_env
+
+    local PIP="python3 -m pip install ${PIP_EXTRA_ARGS}"
 
     echo -e "\n${CYAN}📦 Ensuring known best dependencies are installed...${RESET}"
 
     if ! python3 -c "import vllm" 2>/dev/null; then
-        echo -e "  ${YELLOW}vLLM not found. Installing latest vLLM...${RESET}"
-        $PIP vllm
+        echo -e "  ${YELLOW}vLLM not found in active environment. Installing latest vLLM...${RESET}"
+        $PIP --upgrade vllm
     fi
 
-    echo -e "  ${DIM}Synchronizing transformers, hf-transfer, huggingface_hub...${RESET}"
-    $PIP transformers hf-transfer huggingface_hub --quiet
+    local missing_pkgs=()
+    python3 -c "import transformers"    2>/dev/null || missing_pkgs+=("transformers")
+    python3 -c "import hf_transfer"     2>/dev/null || missing_pkgs+=("hf-transfer")
+    python3 -c "import huggingface_hub" 2>/dev/null || missing_pkgs+=("huggingface_hub")
+
+    if [[ ${#missing_pkgs[@]} -gt 0 ]]; then
+        echo -e "  ${DIM}Installing missing helper packages: ${missing_pkgs[*]}...${RESET}"
+        $PIP "${missing_pkgs[@]}" --quiet
+    fi
     export HF_HUB_ENABLE_HF_TRANSFER=1
 
     case "$QUANT" in
         int8)
-            $PIP "bitsandbytes>=0.45.0" --quiet
+            if ! python3 -c "import bitsandbytes as b; from packaging.version import Version; assert Version(b.__version__) >= Version('0.45.0')" 2>/dev/null; then
+                $PIP --upgrade "bitsandbytes>=0.45.0" --quiet
+            fi
             ;;
         awq)
             echo -e "  ${GREEN}✓ AWQ selected: vLLM handles this natively via built-in kernels.${RESET}"
             ;;
         gguf)
-            $PIP "gguf>=0.10.0" --quiet
+            if ! python3 -c "import gguf; from packaging.version import Version; assert Version(gguf.__version__) >= Version('0.10.0')" 2>/dev/null; then
+                $PIP --upgrade "gguf>=0.10.0" --quiet
+            fi
             ;;
         gptq)
             echo -e "  ${GREEN}✓ GPTQ selected: vLLM handles this natively via built-in Marlin kernels.${RESET}"
@@ -1153,20 +1266,15 @@ check_dependencies() {
     echo -e "  ${GREEN}✓ Core dependencies resolved and enforced.${RESET}"
 
     # --- Auto-fix: vLLM 0.19.x CPU offload + hybrid mamba/attention assertion bug ---
-    # Qwen3.5 and similar hybrid models crash with:
-    #   AssertionError: Cannot re-initialize the input batch when CPU weight offloading is enabled.
-    # This is a known vLLM bug: the assertion is an overly cautious guard — the
-    # re-initialization itself is safe. We comment it out automatically.
     if [[ "${CPU_OFFLOAD_GB}" != "0" ]]; then
         local RUNNER_FILE
-        RUNNER_FILE=$(python3 -c "import vllm.v1.worker.gpu_model_runner as m; print(m.__file__)" 2>/dev/null)
+        RUNNER_FILE=$(python3 -c "import vllm.v1.worker.gpu_model_runner as m; print(m.__file__)" 2>/dev/null || true)
         if [[ -n "$RUNNER_FILE" ]] && grep -q 'assert self.offload_config.uva.cpu_offload_gb == 0' "$RUNNER_FILE" 2>/dev/null; then
             echo -e "  ${YELLOW}⚡ Applying vLLM CPU-offload hybrid-model bugfix...${RESET}"
             sed -i '/assert self\.offload_config\.uva\.cpu_offload_gb == 0/,/for more details\./s/^/# [vllm-launcher fix] /' "$RUNNER_FILE"
-            # Clear bytecode cache so Python uses the patched source
             local CACHE_DIR
             CACHE_DIR="$(dirname "$RUNNER_FILE")/__pycache__"
-            rm -f "${CACHE_DIR}"/gpu_model_runner*.pyc 2>/dev/null
+            rm -f "${CACHE_DIR}"/gpu_model_runner*.pyc 2>/dev/null || true
             echo -e "  ${GREEN}✓ Patched assertion in $(basename "$RUNNER_FILE") (safe for hybrid mamba/attention models)${RESET}"
         fi
     fi
@@ -1196,13 +1304,13 @@ unified_dir = '${UNIFIED_DIR}'
 try:
     files = list_repo_files(repo_id=repo_id, token=token)
 except Exception:
-    files =[filename]
+    files = [filename]
 
 if '-of-' in filename:
     base = filename.split('-of-')[0]
-    to_download =[f for f in files if f.startswith(base) and f.endswith('.gguf')]
+    to_download = [f for f in files if f.startswith(base) and f.endswith('.gguf')]
 else:
-    to_download =[filename]
+    to_download = [filename]
 
 os.makedirs(unified_dir, exist_ok=True)
 
@@ -1302,8 +1410,6 @@ EOF
     fi
     echo "$PREFLIGHT_SCRIPT" >> "$LAST_CMD_FILE"
 
-
-
     echo "$CMD" >> "$LAST_CMD_FILE"
     chmod +x "$LAST_CMD_FILE"
 
@@ -1331,7 +1437,7 @@ EOF
 
 main() {
     echo -e "\n${BOLD}${CYAN}╔══════════════════════════════════════════════════╗${RESET}"
-    echo -e "${BOLD}${CYAN}║      🚀 AWESOME vLLM MODEL LAUNCHER v1.17 🚀     ║${RESET}"
+    echo -e "${BOLD}${CYAN}║      🚀 AWESOME vLLM MODEL LAUNCHER v1.18 🚀     ║${RESET}"
     echo -e "${BOLD}${CYAN}╚══════════════════════════════════════════════════╝${RESET}"
     [[ "$DRY_RUN" -eq 1 ]] && echo -e "  ${YELLOW}Dry-run mode: wizard runs but server will not launch.${RESET}"
 
